@@ -7,6 +7,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # The owner's files of the news (worker/digest.ts) are copied here too, about 10 minutes after each span ends (7:30, 8:30, 11:40,
+  # 15:40 Polish time; UTC in winter and in summer): workers.dev answers some agents with Cloudflare's error 1010 (Browser Integrity
+  # Check, which cannot be turned off there), and GitHub Pages does not
+  schedule:
+    - cron: '40 5,6,7 * * *'
+    - cron: '50 9,10,13,14 * * *'
 
 permissions:
   contents: read
@@ -31,6 +37,18 @@ jobs:
         env:
           PAGES_BASE_PATH: /szczekaczka
           NEXT_PUBLIC_API_ORIGIN: https://szczekaczka.dancoder2025.workers.dev
+      # The latest files of the news from the Worker, as they are, next to the page (/szczekaczka/api/digest*.json). A descriptive
+      # User-Agent: Browser Integrity Check lets it through. On a schedule a failed copy stops the run (the deployed files stay);
+      # after a push the page is deployed all the same
+      - name: Copy the files of the news
+        continue-on-error: ${{ github.event_name != 'schedule' }}
+        run: |
+          mkdir -p out/api
+          for f in digest digest-night digest-morning digest-midday; do
+            curl -fsS --retry 3 --retry-all-errors -m 60 -A 'szczekaczka-pages/1.0 (+https://github.com/dankostecki/szczekaczka)' \
+              -o "out/api/$f.json" "https://szczekaczka.dancoder2025.workers.dev/api/$f.json"
+            node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "out/api/$f.json"
+          done
       - uses: actions/upload-pages-artifact@v3
         with:
           path: out
