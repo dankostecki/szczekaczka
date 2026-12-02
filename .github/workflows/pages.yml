@@ -7,9 +7,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # The owner's files of the news (worker/digest.ts) are copied here too, about 10 minutes after each span ends (7:30, 8:30, 11:40,
-  # 15:40 Polish time; UTC in winter and in summer): workers.dev answers some agents with Cloudflare's error 1010 (Browser Integrity
-  # Check, which cannot be turned off there), and GitHub Pages does not
+  # The owner's files of the news (worker/digest.ts) are copied here too: workers.dev answers some agents with Cloudflare's error 1010
+  # (Browser Integrity Check, which cannot be turned off there), and GitHub Pages does not. The Worker runs this workflow itself as soon
+  # as it has made a new file (worker/pages.ts, with its secret PAGES_DISPATCH_TOKEN); the schedule, about 10 minutes after each span
+  # ends (7:30, 8:30, 11:40, 15:40 Polish time; UTC in winter and in summer), is only in case that fails: GitHub may run it late, or not at all
   schedule:
     - cron: '40 5,6,7 * * *'
     - cron: '50 9,10,13,14 * * *'

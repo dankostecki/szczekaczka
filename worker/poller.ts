@@ -12,6 +12,7 @@ import { translateNew } from './translate'
 import { rateConfig, ratedFeed, rateNew, topMeta, type RateConfig } from './rate'
 import { type Env, hub } from './env'
 import { buildDigest, DIGESTS, DIGEST_VERSION, digestDue, nextDigestAt, partsOf, spanOf, type DigestMeta, type DigestSpec } from './digest'
+import { afterDispatch, dispatchRequest, type PagesDispatch } from './pages'
 
 const MIN_GAP_MS = 2000 // never wake up more often than this
 const RETRY_SECONDS = 60 // after a failed check: try again in 1, 2, 4… minutes (never later than usual)
@@ -36,6 +37,8 @@ export class Poller extends DurableObject<Env> {
   private topJson: string | null
   // The technical files (digest.ts): what is kept of the latest one of each kind
   private digestMeta = new Map<string, DigestMeta>()
+  // The copy of the files on GitHub Pages to ask for (pages.ts): since a file was made, until GitHub has the request
+  private pagesDispatch: PagesDispatch | null = null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -54,6 +57,8 @@ export class Poller extends DurableObject<Env> {
       sql.exec("DELETE FROM briefing WHERE k = 'digest'")
       sql.exec('CREATE TABLE IF NOT EXISTS digests (kind TEXT NOT NULL, part INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (kind, part))')
       for (const row of sql.exec<{ k: string; v: string }>("SELECT k, v FROM briefing WHERE k LIKE 'digest:%'")) this.digestMeta.set(row.k.slice(7), JSON.parse(row.v))
+      const dispatch = sql.exec<{ v: string }>("SELECT v FROM briefing WHERE k = 'pages:dispatch'").toArray()[0]?.v
+      this.pagesDispatch = dispatch ? JSON.parse(dispatch) : null
       const known = new Set(FEEDS.map((f) => feedKey(f.source, f.label)))
       const removed: string[] = []
       const renamed: [string, string][] = []
@@ -140,6 +145,31 @@ export class Poller extends DurableObject<Env> {
     this.digestMeta.set(spec.key, meta)
     sql.exec('INSERT OR REPLACE INTO briefing (k, v) VALUES (?, ?)', `digest:${spec.key}`, JSON.stringify(meta))
     console.log(`digest ${spec.key} ${forDay}: ${parts.reduce((n, p) => n + p.length, 0)} characters in ${parts.length} part(s)`)
+    if (this.env.PAGES_DISPATCH_TOKEN) this.savePagesDispatch({ since: now, tryAt: now })
+  }
+
+  private savePagesDispatch(d: PagesDispatch | null) {
+    this.pagesDispatch = d
+    const sql = this.ctx.storage.sql
+    if (d) sql.exec("INSERT OR REPLACE INTO briefing (k, v) VALUES ('pages:dispatch', ?)", JSON.stringify(d))
+    else sql.exec("DELETE FROM briefing WHERE k = 'pages:dispatch'")
+  }
+
+  // Asks GitHub to copy the files to GitHub Pages (pages.ts): once the files due are all made, not once for each
+  private async dispatchPages(now: number) {
+    const d = this.pagesDispatch, token = this.env.PAGES_DISPATCH_TOKEN
+    if (!d || d.tryAt > now || this.dueDigest(now)) return
+    if (!token) return this.savePagesDispatch(null)
+    let status = 0
+    try {
+      const res = await fetch(dispatchRequest(token))
+      status = res.status
+      if (!res.ok) console.log(`pages dispatch: HTTP ${status} ${(await res.text()).slice(0, 300)}`)
+    } catch (e) {
+      console.log(`pages dispatch failed: ${e}`)
+    }
+    if (status >= 200 && status < 300) console.log('pages dispatch: the copy on GitHub Pages is being made')
+    this.savePagesDispatch(afterDispatch(d, status, Date.now()))
   }
 
   // The first file due, if any: one a turn
@@ -216,6 +246,7 @@ export class Poller extends DurableObject<Env> {
       const feed = due ? undefined : this.mostOverdue(Date.now())
       if (due) this.makeDigest(...due)
       if (feed) await this.check(feed)
+      await this.dispatchPages(Date.now())
       if (this.connected && Date.now() - this.lastPublish >= HEARTBEAT_SECONDS * 1000) await this.publish(this.heartbeat())
     } catch (e) {
       console.error('poller tick failed', e)
@@ -253,6 +284,7 @@ export class Poller extends DurableObject<Env> {
     let next = this.connected ? this.lastPublish + HEARTBEAT_SECONDS * 1000 : Infinity
     for (const f of FEEDS) next = Math.min(next, this.dueAt(f, now))
     next = Math.min(next, this.dueDigest(now) ? now : Math.min(...DIGESTS.map((d) => nextDigestAt(d, now))))
+    if (this.pagesDispatch) next = Math.min(next, this.pagesDispatch.tryAt)
     return Math.max(next, now + MIN_GAP_MS)
   }
 
