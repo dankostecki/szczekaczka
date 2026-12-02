@@ -19,6 +19,9 @@ export interface Env {
   NEWS_AI_RANK_PER_DAY?: string
   // Other sites whose pages may use /api/news and /ws, comma-separated (the GitHub Pages copy)
   ALLOWED_ORIGINS?: string
+  // A GitHub token allowed to run the repository's workflows: the copy of the owner's files of the news on GitHub Pages is asked for at
+  // once when a new one is made (worker/pages.ts). A secret; without it the copy waits for GitHub's schedule
+  PAGES_DISPATCH_TOKEN?: string
   // Local tests only: fetch feeds from this origin instead of the real sites
   FEED_ORIGIN?: string
 }
